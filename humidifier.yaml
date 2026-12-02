@@ -1,5 +1,5 @@
 external_components:
-  - source: github://dhewg/esphome-miot@62b507f5326749e9b279ca78d6bc35b8036a07d8
+  - source: github://dhewg/esphome-miot@0464ff43bee70cd5f3a872ab00dcd2c2a76c7521
     refresh: 0s
 
 substitutions:
@@ -24,8 +24,8 @@ esphome:
 rtl87xx:
   board: ${board}
   framework:
-    version: 0.0.0
-    source: https://github.com/prokoma/libretiny#55aacc8
+    version: 1.14.0
+    source: https://github.com/libretiny-eu/libretiny.git#v1.14.0
 
 logger:
   level: DEBUG
@@ -55,6 +55,21 @@ api:
 ota:
   - platform: esphome
     password: "OTA_PASSWORD"
+    # Heap / reset info for the debug sensors below
+debug:
+  update_interval: 30s
+
+# --- MIoT bus health tracking ---
+globals:
+  - id: last_rx
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: last_ok
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+
 
 # --- MIoT bus (inter-MCU UART) ---
 uart:
@@ -62,20 +77,23 @@ uart:
   rx_pin: GPIO13
   tx_pin: GPIO14
   baud_rate: 115200
-  # debug:   
-  #   direction: BOTH
-  #   sequence:
-  #     - lambda: |-
-  #         if (!bytes.empty()) {
-  #           std::string line;
-  #           line.reserve(bytes.size()*3);
-  #           for (auto b : bytes) {
-  #             char buf[4];
-  #             snprintf(buf, sizeof(buf), "%02X ", b);
-  #             line += buf;
-  #           }
-  #           ESP_LOGD("uart.debug", "%s", line.c_str());
-  #         }
+  debug:
+    direction: RX
+    sequence:
+      # Lightweight: only remember when the MCU last sent something
+      - lambda: id(last_rx) = millis();
+      # Full hex dump - enable only if you need the exact bytes (very chatty):
+      # - lambda: |-
+      #     if (!bytes.empty()) {
+      #       std::string line;
+      #       line.reserve(bytes.size()*3);
+      #       for (auto b : bytes) {
+      #         char buf[4];
+      #         snprintf(buf, sizeof(buf), "%02X ", b);
+      #         line += buf;
+      #       }
+      #       ESP_LOGD("uart.debug", "%s", line.c_str());
+      #     }
 
 miot:
   id: miot_main
@@ -115,6 +133,7 @@ binary_sensor:
     miot_siid: 5
     miot_piid: 1
     name: "${name} Alarm"
+    miot_poll: false  # MCU pushes changes itself; keeps poll replies short
 
 text_sensor:
   - platform: version
@@ -126,10 +145,15 @@ text_sensor:
     mac_address:
       name: ESP Mac Wifi Address
 
+  - platform: debug
+    reset_reason:
+      name: "${name} Reset Reason"
+
   - platform: miot
     miot_siid: 2
     miot_piid: 2
     name: "${name} Device Fault"
+    miot_poll: false  # MCU pushes changes itself; keeps poll replies short
     entity_category: diagnostic
     filters:
       - map:
@@ -154,6 +178,34 @@ sensor:
     filters:
       - lambda: return min(max(2 * (x + 100.0), 0.0), 100.0);
 
+  # --- Diagnostics ---
+  #- platform: uptime
+  #  name: "${name} Uptime"
+  #  entity_category: diagnostic
+
+  #- platform: debug
+  #  free:
+  #    name: "${name} Heap Free"
+  #    entity_category: diagnostic
+
+  #- platform: template
+  #  name: "${name} MIoT Seconds Since RX"
+  #  unit_of_measurement: "s"
+  #  icon: mdi:timer-sand
+  #  entity_category: diagnostic
+  #  accuracy_decimals: 0
+  #  update_interval: 10s
+  #  lambda: 'return (millis() - id(last_rx)) / 1000.0;'
+
+  #- platform: template
+  #  name: "${name} MIoT Seconds Since Valid Data"
+  #  unit_of_measurement: "s"
+  #  icon: mdi:timer-alert
+  #  entity_category: diagnostic
+  #  accuracy_decimals: 0
+  #  update_interval: 10s
+  #  lambda: 'return (millis() - id(last_ok)) / 1000.0;'
+
   # Environment (SIID 3)
   - platform: miot
     miot_siid: 3
@@ -162,6 +214,8 @@ sensor:
     unit_of_measurement: "%"
     device_class: humidity
     state_class: measurement
+    on_value:
+      - lambda: id(last_ok) = millis();
 
   - platform: miot
     miot_siid: 3
@@ -177,10 +231,11 @@ switch:
     miot_siid: 2
     miot_piid: 1
     name: "${name} Power"
+    miot_poll: false  # MCU pushes changes itself; keeps poll replies short
     id: power_sw
     internal: true
     icon: mdi:power
-  
+
   - platform: template
     id: humidifying_sw
     name: "${name} Humidifying"
@@ -198,18 +253,20 @@ switch:
 
     turn_off_action:
       - switch.turn_off: power_sw
-    
+
   - platform: miot
     miot_siid: 5
     miot_piid: 1
     id: buzzer_sw
     name: "${name} Sound (Buzzer)"
+    miot_poll: false  # MCU pushes changes itself; keeps poll replies short
 
   - platform: miot
     miot_siid: 6
     miot_piid: 1
     id: led_sw
     name: "${name} Indicator Light"
+    miot_poll: false  # MCU pushes changes itself; keeps poll replies short
 
 select:
   - platform: miot
@@ -217,6 +274,7 @@ select:
     miot_siid: 2
     miot_piid: 8
     name: "${name} Mode"
+    miot_poll: false  # MCU pushes changes itself; keeps poll replies short
     icon: mdi:auto-mode
     internal: false
     options:
@@ -230,6 +288,7 @@ number:
     miot_piid: 5
     id: fan_level
     name: "${name} Fan Level"
+    miot_poll: false  # MCU pushes changes itself; keeps poll replies short
     icon: mdi:fan
     mode: slider
     min_value: 0
@@ -243,6 +302,7 @@ number:
     miot_piid: 6
     id: target_hum
     name: "${name} Target Humidity"
+    miot_poll: false  # MCU pushes changes itself; keeps poll replies short
     unit_of_measurement: "%"
     icon: mdi:water-percent
     mode: slider
